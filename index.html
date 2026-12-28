@@ -2,7 +2,7 @@
 <html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Глаза AI TOY</title>
 <style>[hidden]{display:none!important}
 body{margin:0;background:#16161a;color:#eee;font:15px/1.4 system-ui,sans-serif;padding:0 12px 84px;max-width:900px;margin:auto}
-h2{font-size:17px;margin:22px 0 8px}
+h2{font-size:17px;margin:22px 0 8px}.row.sect{margin:22px 0 8px;column-gap:12px}.row.sect h2{margin:0}
 button,select,input{font:inherit;background:#2a2a32;color:#eee;border:1px solid #444;border-radius:8px;padding:8px 10px}
 button{cursor:pointer}button.pri{background:#d96b00;border-color:#d96b00}
 input[type=number]{width:5em}
@@ -24,7 +24,7 @@ li.on{color:#ff9a1f}
 small{color:#999}
 </style></head><body>
 <header>
-<div class="row"><button class="pri" id="con">Подключить</button><button id="auto">Автосмена</button><span id="st">не подключено</span></div>
+<div class="row"><button class="pri" id="con">Подключить</button><span id="st">не подключено</span></div>
 <div class="row"><small id="cfg"></small></div>
 <div class="row" id="allrow" hidden><small>Игрушки нет в списке?</small><button id="all">Показать все устройства</button></div>
 </header>
@@ -34,7 +34,7 @@ small{color:#999}
 <div class="row" id="ksw"><button data-kit="">Заводские</button><button data-kit="red">Красные аниме</button><button data-kit="blue">Синие</button></div>
 <div id="kdiff" class="warn" hidden><div id="kdt"></div><div class="row"><button class="pri" id="kload"></button></div></div>
 <small id="kok"></small>
-<h2>Статичные <small>повторяются, пока не выберете другое</small></h2>
+<div class="row sect"><h2>Статичные</h2><button class="pri" id="auto">Автосмена</button><small>повторяются, пока не выберете другое</small></div>
 <div class="grid" id="grid"></div>
 <h2>Переходы <small>проигрываются один раз</small></h2>
 <div class="grid" id="grid2"></div>
