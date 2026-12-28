@@ -1,6 +1,6 @@
 <!DOCTYPE html>
 <html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Глаза AI TOY</title>
-<style>
+<style>[hidden]{display:none!important}
 body{margin:0;background:#16161a;color:#eee;font:15px/1.4 system-ui,sans-serif;padding:12px;max-width:900px;margin:auto}
 h2{font-size:17px;margin:22px 0 8px}
 button,select,input{font:inherit;background:#2a2a32;color:#eee;border:1px solid #444;border-radius:8px;padding:8px 10px}
@@ -15,6 +15,7 @@ li{margin:4px 0}li.on{color:#ff9a1f}
 small{color:#999}
 </style></head><body>
 <div class="row"><button class="pri" id="con">Подключить</button><button id="auto">Автосмена</button><span id="st">не подключено</span></div>
+<div class="row"><small id="cfg"></small></div>
 <div class="row"><label><input type="checkbox" id="swap"> поменять глаза местами</label> <small>если левый и правый перепутаны</small></div>
 
 <h2>Готовые анимации <small>нажмите, чтобы включить</small></h2>
@@ -33,7 +34,7 @@ small{color:#999}
 <div class="row"><button class="pri" id="play">Запустить</button><button id="stop">Стоп</button><label><input type="checkbox" id="loop" checked> по кругу</label><button id="clear">Очистить</button></div>
 <small>Цепочкой управляет эта страница: она должна оставаться открытой, а телефон не должен засыпать.</small>
 
-<h2>Свои картинки <small>нужна прошивка v7 или новее</small></h2>
+<h2>Свои картинки <small>нужна прошивка v9</small></h2>
 <div class="row">Заменить <select id="cp"></select> кадры <input type="number" id="c0" min="0" max="396"> – <input type="number" id="c1" min="0" max="396"></div>
 <div class="row"><input type="file" id="cf" accept="image/*" multiple> <small>одна картинка, несколько кадров по порядку имён или GIF</small></div>
 <div class="row pv"><canvas id="cv" width="128" height="128"></canvas><span id="ci"></span></div>
@@ -41,10 +42,10 @@ small{color:#999}
 <div class="row"><progress id="pg" value="0" max="1"></progress><span id="um"></span></div>
 <ul id="cl"></ul>
 <div class="row"><button id="rst">Вернуть все родные картинки</button><button id="wipe">Очистить память игрушки</button></div>
-<div class="row"><button id="exp">Сохранить список</button><label>Открыть список <input type="file" id="imp" accept=".json,application/json"></label></div>
-<small>Картинки хранятся в устройстве и остаются после выключения. Память только дописывается: когда место закончится, нажмите «Очистить память игрушки» и перезапустите игрушку. Что уже записано (картинки и звуки), помнит только этот браузер. Чтобы продолжить на другом телефоне или компьютере, нажмите «Сохранить список» здесь и откройте этот файл там, иначе сначала очистите память игрушки. «Открыть список» принимает и файл от pictures.py.</small>
+<div class="row" id="xfer" hidden><button id="exp">Сохранить список</button><label>Открыть список <input type="file" id="imp" accept=".json,application/json"></label></div>
+<small>Картинки хранятся в устройстве и остаются после выключения. Память только дописывается: когда место закончится, нажмите «Очистить память игрушки» и перезапустите игрушку. С прошивкой v9 страница при подключении читает из игрушки, что в ней записано, поэтому загружать можно с любого телефона или компьютера.</small>
 
-<h2>Свои звуки <small>нужна прошивка v8</small></h2>
+<h2>Свои звуки <small>нужна прошивка v9</small></h2>
 <div class="row">Когда звучит <select id="se"></select></div>
 <div class="row"><input type="file" id="sf" accept="audio/*,video/*"> <label><input type="checkbox" id="norm" checked> выровнять громкость</label></div>
 <div class="row"><button id="listen">Прослушать</button><span id="si"></span></div>
@@ -65,23 +66,27 @@ function draw(c,range,t){const n=range[1]-range[0]+1;if(!(n>0))return;const f=ra
   c.getContext('2d').drawImage(sheet,(f%20)*64,Math.floor(f/20)*64,64,64,0,0,c.width,c.height)}
 
 /* Bluetooth */
-let ch=null,dev=null,busy=Promise.resolve();
+let ch=null,dev=null,busy=Promise.resolve(),gattQ=Promise.resolve();
+const gatt=fn=>{const r=gattQ.then(fn);gattQ=r.catch(()=>{});return r};
 const say=t=>$('st').textContent=t;
 async function connect(){
   if(!navigator.bluetooth){say('этот браузер не поддерживает Bluetooth: нужен Chrome или Edge');return}
   try{
     dev=await navigator.bluetooth.requestDevice({acceptAllDevices:true,optionalServices:[0xc000]});
-    dev.addEventListener('gattserverdisconnected',()=>{ch=null;stop();say('связь потеряна')});
+    dev.addEventListener('gattserverdisconnected',()=>{ch=null;note=null;synced=false;link++;uploading=false;stop();say('связь потеряна')});
     say('подключаюсь…');
     const srv=await dev.gatt.connect();
-    ch=await (await srv.getPrimaryService(0xc000)).getCharacteristic(0xc001);
+    const service=await srv.getPrimaryService(0xc000);
+    ch=await service.getCharacteristic(0xc001);
+    note=null;
+    try{const n=await service.getCharacteristic(0xc002);await n.startNotifications();n.addEventListener('characteristicvaluechanged',onNote);note=n}catch(e){}
     say('подключено: '+dev.name);
-    state.cleaning=false;save();
+    await sync();
   }catch(e){say('не удалось: '+e.message)}
 }
 function tx(bytes){
   if(!ch){say('сначала подключитесь');return Promise.resolve()}
-  busy=busy.then(()=>ch.writeValueWithoutResponse(new Uint8Array(bytes))).catch(e=>say('ошибка отправки: '+e.message));
+  busy=busy.then(()=>gatt(()=>ch.writeValueWithoutResponse(new Uint8Array(bytes)))).catch(e=>say('ошибка отправки: '+e.message));
   return busy;
 }
 /* кадры страницы считаются с 0, прошивка с 1. Глаз А прошивки показывает «<» */
@@ -245,7 +250,7 @@ const without=(items,a,b)=>items.filter(it=>it.to<a||it.from>b);
 async function send(bytes,ms){
   if(abort)throw new Error('отменено');
   if(!ch)throw new Error('нет связи');
-  await ch.writeValueWithoutResponse(new Uint8Array(bytes));
+  await gatt(()=>ch.writeValueWithoutResponse(new Uint8Array(bytes)));
   await sleep(ms);
 }
 async function writeFlash(ofs,data,tick){
@@ -280,10 +285,10 @@ async function writeTable(items){
 async function job(fn,out='um'){
   if(uploading)return;
   if(!ch){$(out).textContent='сначала подключитесь';return}
+  if(!synced){$(out).textContent='память игрушки ещё не прочитана';return}
   if(state.cleaning){$(out).textContent='сначала выключите и снова включите игрушку, потом подключитесь заново';return}
-  const lock=v=>['up','rst','wipe','sup','srst'].forEach(id=>$(id).disabled=v);
   stop();uploading=true;abort=false;lock(true);
-  try{await busy;await fn();}
+  try{await busy;await fn();await saveConfig();}
   catch(e){$(out).textContent='не получилось: '+e.message}
   uploading=false;lock(false);renderCustom();renderSounds();
 }
@@ -486,7 +491,7 @@ $('sup').onclick=()=>job(async()=>{
   let done=0;$('spg').max=data.length;$('spg').value=0;
   await writeFlash(DATA+ofs,data,k=>{done+=k;$('spg').value=done;$('sm').textContent=Math.round(done*100/data.length)+'%'});
   await writeSound(e,[...word(ofs),...word((0x5a000000|data.length)>>>0)]);
-  state.snd[e]={name,sec:pcm.length/16000};save();
+  state.snd[e]={ofs,len:data.length,name,sec:pcm.length/16000};save();
   $('sm').textContent='готово: звук сменится при следующем событии';
 },'sm');
 $('srst').onclick=()=>job(async()=>{
@@ -505,4 +510,211 @@ renderSounds();
   if(picked.length)$('cv').getContext('2d').drawImage(picked[Math.floor(t/60)%picked.length],0,0);
   requestAnimationFrame(anim);
 })(0);
+/* ---------- что записано в игрушке ----------
+   Прошивка v9 отдаёт содержимое своей области: 'G' смещение(3) байт-в-пакете пакетов -> уведомления по 0xC002.
+   Таблицы замен читаются из игрушки как есть. Названия и длительности страница после каждой загрузки дописывает
+   туда же: JSON в области данных и ссылка на него в метке (с +0x100 по 8 байт: смещение, 0x43<<24 | длина). */
+const LOG=0x100,LOGN=480,SPAN=0xd88,REGION=DATA+CAP,MAGIC='EYE6';
+let note=null,synced=false,mode='',waiting=null,cfgN=0,savedSig='',chunk=128,link=0;
+const u32=(a,i)=>(a[i]|a[i+1]<<8|a[i+2]<<16|a[i+3]<<24)>>>0;
+const blank=a=>a.every(v=>v===255);
+const info=t=>$('cfg').textContent=t;
+function onNote(e){
+  if(!waiting)return;
+  const v=e.target.value,d=new Uint8Array(v.buffer,v.byteOffset,v.byteLength);
+  if(d.length>3)waiting(d[0]|d[1]<<8|d[2]<<16,d.slice(3));
+}
+/* один запрос: до четырёх уведомлений подряд */
+function ask(off,c,n,ms){
+  return new Promise((done,fail)=>{
+    const got=new Map();
+    const end=ok=>{clearTimeout(t);waiting=null;ok?done(got):fail(new Error('игрушка не отвечает на чтение'))};
+    const t=setTimeout(()=>end(false),ms);
+    waiting=(at,data)=>{const i=(at-off)/c;if(Number.isInteger(i)&&i>=0&&i<n&&data.length===c)got.set(i,data);if(got.size===n)end(true)};
+    gatt(()=>ch.writeValueWithoutResponse(new Uint8Array([0x47,...o3(off),c,n]))).catch(()=>end(false));
+  });
+}
+let readQ=Promise.resolve();
+function read(off,len){
+  const r=readQ.then(async()=>{
+    const out=new Uint8Array(len);
+    for(let pos=0;pos<len;){
+      let c=chunk,n=Math.min(4,Math.ceil((len-pos)/c)),at=off+pos;
+      if(at+c*n>REGION){n=1;c=Math.min(c,REGION-at)}
+      let got;
+      for(let attempt=0;!got;attempt++){
+        if(!ch)throw new Error('нет связи');
+        try{got=await ask(at,c,n,1500)}catch(e){if(attempt===2)throw e}
+      }
+      for(let i=0;i<n;i++)out.set(got.get(i).subarray(0,Math.max(0,len-pos-i*c)),pos+i*c);
+      pos+=c*n;
+    }
+    return out;
+  });
+  readQ=r.catch(()=>{});return r;
+}
+/* старая прошивка на запрос молчит; при маленьком MTU проходят только короткие пакеты */
+async function canRead(){
+  if(!note)return false;
+  for(const c of [128,16,128]){try{await ask(0,c,1,1200);chunk=c;return true}catch(e){}}
+  return false;
+}
+function recordInfo(r){ /* запись кадра -> картинка */
+  if(r[0]!==0x80||r[1]!==0||r[7]!==0x20)return null;
+  return {npal:u32(r,0)>>>22,ofs:u32(r,4)-0x20000000-0x150000-DATA};
+}
+async function readConfig(head){
+  const log=[];
+  for(let n=0;n<LOGN;n+=16){
+    const part=n?await read(LOG+8*n,128):head.subarray(LOG,LOG+128);
+    let i=0;for(;i<16;i++){const r=part.subarray(8*i,8*i+8);if(blank(r))break;log.push([u32(r,0),u32(r,4)])}
+    if(i<16)break;
+  }
+  cfgN=log.length;
+  let end=0,cfg=null;
+  for(const [ofs,w] of log)if(w>>>24===0x43&&ofs+(w&0xffffff)<=CAP)end=Math.max(end,ofs+(w&0xffffff));
+  for(let i=log.length-1;i>=0&&!cfg&&i>=log.length-3;i--){
+    const [ofs,w]=log[i],len=w&0xffffff;
+    if(w>>>24!==0x43||ofs+len>CAP)continue;
+    try{const d=JSON.parse(new TextDecoder().decode(await read(DATA+ofs,len)));if(d.v===1&&Array.isArray(d.items))cfg=d}catch(e){if(!ch)throw e}
+  }
+  return {cfg,end};
+}
+function buildState(sectors,cfg,old){
+  const s={...empty(),gen:cfg?.gen||Math.random().toString(36).slice(2)};
+  let end=0;
+  const pics=new Map();
+  for(let k=0;k<397;k++){
+    let last=null;
+    sectors.forEach((sec,v)=>{const r=sec.subarray(8*k,8*k+8);if(blank(r))return;s.ver[k]=v+1;last=r;
+      const p=recordInfo(r);if(p)end=Math.max(end,p.ofs+130)});
+    if(!last)continue;
+    const p=recordInfo(last);
+    s.tab[k]=p?Array.from(last).join():last.every(v=>!v)?ZERO.join():'?';
+    if(p)pics.set(k,p);
+  }
+  for(let e=0;e<EVENTS.length;e++){
+    let last=null;
+    sectors.forEach((sec,v)=>{const r=sec.subarray(0xc80+8*e,0xc88+8*e);if(blank(r))return;s.sver[e]=v+1;last=r;
+      if(r[7]===0x5a)end=Math.max(end,u32(r,0)+(u32(r,4)&0xffffff))});
+    if(!last||last[7]!==0x5a)continue;
+    const ofs=u32(last,0),len=u32(last,4)&0xffffff;
+    const c=cfg?.snd?.[e],o=old.snd[e];
+    const known=c&&c[0]===ofs&&c[1]===len?{sec:c[2],name:c[3]}:o&&(o.ofs===ofs&&o.len===len||o.ofs===undefined&&old.sver[e]===s.sver[e])?{sec:o.sec,name:o.name}:{sec:len/58*.0075,name:'звук из игрушки'};
+    s.snd[e]={ofs,len,...known};
+  }
+  /* картинки для превью годятся из прошлого раза, только если память с тех пор не очищали */
+  const thumbs=new Map();
+  if(!cfg||cfg.gen===old.gen)for(const it of old.items)for(const f of it.frames)if(f.thumb)thumbs.set(f.ofs+':'+f.npal,f.thumb);
+  const frame=(ofs,npal)=>({ofs,npal,thumb:thumbs.get(ofs+':'+npal)});
+  /* разбиение на диапазоны берётся из настроек, если оно сходится с таблицей игрушки */
+  /* пока настроек в игрушке нет (загружали с прошивкой v8), берётся список этого браузера */
+  const known=cfg?cfg.items:old.items.map(it=>[it.from,it.to,it.frames.map(f=>[f.ofs,f.npal])]);
+  let items=known.map(([from,to,fr])=>({from,to,frames:fr.map(f=>frame(...f))}));
+  const t=tableOf(items);
+  const same=t.size===pics.size&&[...pics].every(([k])=>t.get(k)?.join()===s.tab[k]);
+  if(!same){
+    items=[];
+    for(const [k,p] of [...pics].sort((a,b)=>a[0]-b[0])){
+      let it=items[items.length-1];
+      if(!it||it.to!==k-1){it={from:k,to:k,frames:[]};items.push(it)}
+      it.to=k;it.frames.push(frame(p.ofs,p.npal));
+    }
+  }
+  s.items=items;s.used=Math.min(CAP,Math.max(end,cfg?.used||0)+3&~3);
+  return s;
+}
+/* всё, что стоит помнить в игрушке (таблицы там уже есть) */
+function configData(){
+  const snd={};for(const [e,v] of Object.entries(state.snd))snd[e]=[v.ofs,v.len,Math.round(v.sec*10)/10,String(v.name).slice(0,60)];
+  return {items:state.items.map(it=>[it.from,it.to,it.frames.map(f=>[f.ofs,f.npal])]),snd};
+}
+async function saveConfig(){
+  if(mode!=='device'||state.cleaning)return;
+  const sig=JSON.stringify(configData());
+  if(sig===savedSig)return;
+  const data=new TextEncoder().encode(JSON.stringify({v:1,gen:state.gen,used:state.used,...configData()}));
+  const size=data.length+3&~3;
+  if(cfgN>=LOGN||state.used+size>CAP){info('настройки не сохранены в игрушке: память заполнена, очистите её');return}
+  const ofs=state.used,n=cfgN++;state.used+=size;save();
+  abort=false;
+  await writeFlash(DATA+ofs,data);
+  await send([0x57,...o3(LOG+8*n),...word(ofs),...word((0x43000000|data.length)>>>0)],30);
+  savedSig=sig;info('настройки сохранены в игрушке');
+}
+const LOCKS=['up','rst','wipe','sup','srst'];
+const lock=v=>LOCKS.forEach(id=>$(id).disabled=v);
+async function sync(){
+  const my=++link;
+  synced=false;mode='';uploading=true;lock(true);$('xfer').hidden=true;
+  info('читаю память игрушки…');
+  try{
+    if(!await canRead()){
+      mode='local';synced=true;$('xfer').hidden=false;state.cleaning=false;save();
+      info('прошивка не умеет отдавать настройки (нужна v9): страница помнит загруженное только в этом браузере');
+    }else{
+      const head=await read(0,LOG+128);
+      if(new TextDecoder().decode(head.subarray(0,4))!==MAGIC){
+        state={...empty(),cleaning:true};mode='device';synced=true;
+        info('память игрушки ждёт очистки: выключите и включите игрушку, потом подключитесь заново');
+      }else{
+        const {cfg,end}=await readConfig(head),sectors=[];
+        for(let v=0;v<VERS;v++){const sec=await read(0x1000*(v+1),SPAN);if(blank(sec))break;sectors.push(sec)}
+        const s=buildState(sectors,cfg,state);
+        s.used=Math.min(CAP,Math.max(s.used,end+3&~3));
+        /* загрузка могла оборваться: занятое место не должно пойти под новые данные */
+        while(s.used<CAP&&!blank(await read(DATA+s.used,Math.min(512,CAP-s.used))))s.used=Math.min(CAP,s.used+4096);
+        if(my!==link)return;
+        state=s;mode='device';synced=true;
+        savedSig=cfg?JSON.stringify({items:cfg.items,snd:cfg.snd||{}}):JSON.stringify({items:[],snd:{}});
+        info('из игрушки прочитано: замен картинок '+s.items.length+', звуков '+Object.keys(s.snd).length+', свободно '+kb(CAP-s.used));
+      }
+      save();
+    }
+  }catch(e){if(my===link)info('не удалось прочитать память игрушки: '+e.message+'. Подключитесь заново')}
+  if(my!==link)return;
+  uploading=false;lock(false);paint();renderCustom();renderSounds();
+  if(mode==='device'&&synced&&!state.cleaning){
+    /* в игрушке ещё нет настроек, а записи есть (например, после pictures.py или прошивки v8) */
+    if(JSON.stringify(configData())!==savedSig)await job(async()=>{},'sm');
+    await loadThumbs(my);
+  }
+}
+/* превью своих картинок читаются из игрушки по одной, в свободное время */
+function decodeFrame(d,npal){
+  const pal=[];for(let i=0;i<npal;i++)pal.push(d[128+2*i]|d[129+2*i]<<8);
+  const c=document.createElement('canvas');c.width=c.height=128;const g=c.getContext('2d'),img=g.createImageData(128,128);
+  let p=128+2*npal,q=0;
+  for(let y=0;y<128;y++){
+    const stop=p+d[y];let x=0;
+    while(p<stop){
+      let op=d[p++],n=1;
+      if(op===0xfe)op=d[p++];else if(op===0xff){op=d[p++];n=d[p++]}else if(op>=0x80){op&=0x7f;n=d[p++]}
+      const v=pal[op]||0;
+      for(;n>0&&x<128;n--,x++,q+=4){img.data[q]=(v>>11)*255/31;img.data[q+1]=(v>>5&63)*255/63;img.data[q+2]=(v&31)*255/31;img.data[q+3]=255}
+    }
+    q=(y+1)*512;
+  }
+  g.putImageData(img,0,0);return c;
+}
+async function loadThumbs(my){
+  const todo=new Map();
+  for(const it of state.items)for(const f of it.frames)if(!f.thumb)todo.set(f.ofs+':'+f.npal,f);
+  let done=0;
+  for(const [key,f] of todo){
+    while(uploading&&my===link)await sleep(200);
+    if(my!==link||!ch)return;
+    try{
+      const lens=await read(DATA+f.ofs,128),body=2*f.npal+lens.reduce((a,b)=>a+b,0);
+      if(f.npal<1||f.npal>256||f.ofs+128+body>CAP)continue;
+      const all=new Uint8Array(128+body);all.set(lens);all.set(await read(DATA+f.ofs+128,body),128);
+      const t=document.createElement('canvas');t.width=t.height=64;t.getContext('2d').drawImage(decodeFrame(all,f.npal),0,0,64,64);
+      const url=t.toDataURL('image/jpeg',.85);
+      for(const it of state.items)for(const x of it.frames)if(x.ofs+':'+x.npal===key)x.thumb=url;
+    }catch(e){return}
+    info('читаю картинки из игрушки: '+(++done)+' из '+todo.size);
+    if(done%5===0||done===todo.size){save();paint()}
+  }
+  if(done)info('картинки из игрушки прочитаны: '+done);
+}
 </script></body></html>
