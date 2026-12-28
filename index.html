@@ -31,7 +31,7 @@ small{color:#999}
 
 <section id="t-eyes">
 <h2>Комплект глаз</h2>
-<div class="row" id="ksw"><button data-kit="">Заводские</button><button data-kit="red">Красные аниме</button><button data-kit="blue">Синие</button></div>
+<div class="row" id="ksw"><button data-kit="">Кошачьи</button><button data-kit="red">Красные аниме</button><button data-kit="blue">Синие</button></div>
 <div id="kdiff" class="warn" hidden><div id="kdt"></div><div class="row"><button class="pri" id="kload"></button></div></div>
 <small id="kok"></small>
 <div class="row sect"><h2>Статичные</h2><button class="pri" id="auto">Автосмена</button></div>
@@ -60,7 +60,7 @@ small{color:#999}
 
 <section id="t-pics" hidden>
 <h2>Комплекты глаз</h2>
-<div class="row"><button id="kred">Красные аниме</button><button id="kblue">Синие</button><button id="kfac">Заводские</button><button id="kcancel">Отмена</button></div>
+<div class="row"><button id="kred">Красные аниме</button><button id="kblue">Синие</button><button id="kfac">Кошачьи</button><button id="kcancel">Отмена</button></div>
 <div class="row"><progress id="kp" value="0" max="1"></progress><span id="km"></span></div>
 <small>Комплект загружается по Bluetooth долго, не меньше 6 минут: не гасите экран и не отходите. Если связь прервётся, подключитесь и нажмите ту же кнопку, загрузка продолжится. Одновременно помещается один комплект. Для другого комплекта память придётся очистить, свои звуки при этом сотрутся.</small>
 
@@ -116,9 +116,23 @@ async function connect(all){
     dev=await navigator.bluetooth.requestDevice({...what,optionalServices:[0xc000]});
     dev.addEventListener('gattserverdisconnected',()=>{ch=null;note=null;lastR=null;synced=false;link++;uploading=false;stop();say('связь потеряна');kitNote()});
     say('подключаюсь…');
-    const srv=await dev.gatt.connect();
-    const service=await srv.getPrimaryService(0xc000);
-    ch=await service.getCharacteristic(0xc001);
+    /* первая попытка нередко обрывается сразу после соединения: повторяем */
+    let service;
+    for(let n=1;;n++){
+      try{
+        const srv=await dev.gatt.connect();
+        service=await srv.getPrimaryService(0xc000);
+        ch=await service.getCharacteristic(0xc001);
+        break;
+      }catch(e){
+        ch=null;
+        if(e.name==='NotFoundError')throw e;
+        if(n>=4)throw new Error('связь обрывается. Удалите «AI TOY» в настройках Bluetooth, выключите и включите игрушку и подключитесь снова ('+e.message+')');
+        say('связь сорвалась, пробую ещё раз ('+(n+1)+' из 4)…');
+        try{dev.gatt.disconnect()}catch(x){}
+        await new Promise(r=>setTimeout(r,800*n));
+      }
+    }
     note=null;
     try{const n=await service.getCharacteristic(0xc002);await n.startNotifications();n.addEventListener('characteristicvaluechanged',onNote);note=n}catch(e){}
     say('подключено: '+dev.name);
@@ -481,7 +495,7 @@ function loadKit(id){
 const activeKit=()=>state.items.find(it=>it.kit)?.kit||'';
 /* pref — комплект, выбранный на вкладке «Глаза» для просмотра (null = то, что в игрушке). Остальные вкладки всегда показывают игрушку */
 let pref=null,tab='eyes',toastT=null;
-const KITNAMES={'':'Заводские',red:'Красные аниме',blue:'Синие'};
+const KITNAMES={'':'Кошачьи',red:'Красные аниме',blue:'Синие'};
 const viewKit=()=>tab==='eyes'&&pref!==null?pref:activeKit();
 function toast(t){$('toast').textContent=t;$('toast').hidden=false;clearTimeout(toastT);toastT=setTimeout(()=>$('toast').hidden=true,3500)}
 function kitNote(){
@@ -571,7 +585,7 @@ const uploadKit=id=>job(async()=>{
 },'km');
 $('kred').onclick=()=>uploadKit('red');
 $('kblue').onclick=()=>uploadKit('blue');
-$('kfac').onclick=()=>job(async()=>{await writeTable([]);state.items=[];save();paint();renderCustom();$('km').textContent='заводские картинки возвращены';pref=null;tx([0x41])},'km');
+$('kfac').onclick=()=>job(async()=>{await writeTable([]);state.items=[];save();paint();renderCustom();$('km').textContent='кошачьи картинки возвращены';pref=null;tx([0x41])},'km');
 $('kcancel').onclick=()=>abort=true;
 document.querySelectorAll('#ksw button').forEach(b=>b.onclick=()=>{pref=b.dataset.kit===activeKit()?null:b.dataset.kit;showView()});
 $('kload').onclick=()=>{const id=pref??activeKit();showTab('pics');scrollTo(0,0);$('k'+(id||'fac')).click()};
