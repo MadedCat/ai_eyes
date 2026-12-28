@@ -35,7 +35,7 @@ small{color:#999}
 <div id="kdiff" class="warn" hidden><div id="kdt"></div><div class="row"><button class="pri" id="kload"></button></div></div>
 <small id="kok"></small>
 <div class="row sect"><h2>Статичные</h2><button class="pri" id="auto">Автосмена</button></div>
-<div class="row"><label><input type="checkbox" id="swap"> поменять глаза местами</label> <small>если левый и правый перепутаны</small></div>
+<div class="row"><label><input type="checkbox" id="swap"> поменять глаза местами</label> <small id="swapnote">если левый и правый перепутаны</small></div>
 <small>повторяются, пока не выберете другое</small>
 <div class="grid" id="grid"></div>
 <h2>Переходы <small>проигрываются один раз</small></h2>
@@ -115,7 +115,7 @@ async function connect(all){
     /* игрушка называется «AI TOY» (или «AI TOY_BLE») */
     const what=all===true?{acceptAllDevices:true}:{filters:[{namePrefix:'AI TOY'},{namePrefix:'AI_TOY'}]};
     dev=await navigator.bluetooth.requestDevice({...what,optionalServices:[0xc000]});
-    dev.addEventListener('gattserverdisconnected',()=>{ch=null;note=null;lastR=null;synced=false;link++;uploading=false;stop();say('связь потеряна');kitNote()});
+    dev.addEventListener('gattserverdisconnected',()=>{ch=null;note=null;lastR=null;synced=false;showSwap(false);link++;uploading=false;stop();say('связь потеряна');kitNote()});
     say('подключаюсь…');
     /* первая попытка нередко обрывается сразу после соединения: повторяем */
     let service;
@@ -137,6 +137,7 @@ async function connect(all){
     note=null;
     try{const n=await service.getCharacteristic(0xc002);await n.startNotifications();n.addEventListener('characteristicvaluechanged',onNote);note=n}catch(e){}
     say('подключено: '+dev.name);
+    await initSwap();
     await sync();
   }catch(e){
     if(e.name==='NotFoundError'&&!ch){$('allrow').hidden=false;say('устройство не выбрано')}
@@ -152,7 +153,8 @@ function tx(bytes){
 }
 /* кадры страницы считаются с 0, прошивка с 1. Глаз А прошивки показывает «<» */
 function packet(left,right){
-  const [a,b]=$('swap').checked?[left,right]:[right,left];
+  /* с прошивкой v10 местами меняет сама игрушка: страница шлёт кадры как есть */
+  const [a,b]=!fwSwap&&$('swap').checked?[left,right]:[right,left];
   const w=v=>[v&255,v>>8];
   return [0x52,...w(a[0]+1),...w(a[1]-a[0]+1),...w(b[0]+1),...w(b[1]-b[0]+1)];
 }
@@ -197,8 +199,60 @@ function current(){
     $(s.from).value=a;$(s.to).value=b;return [a,b];
   });
 }
-$('swap').checked=store.get('swap',false);
-$('swap').onchange=()=>{
+/* ---------- перестановка глаз в игрушке: 'S' 0|1 — записать, 'S' '?' — спросить; ответ F0 FF FF значение ---------- */
+const SWAPAT=0xfffff0;
+let fwSwap=false;
+function showSwap(on,value){
+  fwSwap=on;
+  $('swap').checked=on?!!value:store.get('swap',false);
+  $('swapnote').textContent=on?'запоминается в игрушке':'если левый и правый перепутаны';
+}
+function swapOnce(v,ms){
+  return new Promise((done,fail)=>{
+    const end=x=>{clearTimeout(t);waiting=null;x===null?fail(new Error('игрушка не отвечает')):done(x)};
+    const t=setTimeout(()=>end(null),ms);
+    waiting=(at,data)=>{if(at===SWAPAT&&data.length===1)end(data[0])};
+    gatt(()=>ch.writeValueWithoutResponse(new Uint8Array([0x53,v]))).catch(()=>end(null));
+  });
+}
+/* ответы приходят тем же путём, что и чтение памяти, поэтому встают в ту же очередь */
+function swapCmd(v){
+  const r=readQ.then(async()=>{
+    for(let n=1;;n++){try{return await swapOnce(v,900)}catch(e){if(n>=3||!ch)throw e}}
+  });
+  readQ=r.catch(()=>{});return r;
+}
+/* старая прошивка на вопрос молчит: тогда перестановкой занимается страница */
+async function initSwap(){
+  showSwap(false);
+  if(!note)return;
+  try{const v=await swapCmd(0x3f);showSwap(true,v)}catch(e){}
+}
+/* вернуть значение после очистки памяти и один раз перенести в игрушку галочку, стоявшую в этом браузере */
+async function restoreSwap(){
+  if(!fwSwap||!ch||mode!=='device'||!synced||state.cleaning)return;
+  let want=store.get('swapkeep',null);
+  if(want===null&&!store.get('swapmoved',false)&&store.get('swap',false))want=1;
+  try{
+    if(want!==null){
+      const v=await swapCmd(want);$('swap').checked=!!v;
+      if(v!==want)return;
+    }
+    store.set('swapkeep',null);store.set('swapmoved',true);
+  }catch(e){}
+}
+const keepSwap=()=>{if(fwSwap)store.set('swapkeep',$('swap').checked?1:0)};
+showSwap(false);
+$('swap').onchange=async()=>{
+  if(ch&&fwSwap){
+    const want=$('swap').checked?1:0;
+    store.set('swapkeep',null);
+    try{
+      const v=await swapCmd(want);$('swap').checked=!!v;
+      if(v!==want)toast('Не сохранилось: очистите память игрушки');
+    }catch(e){$('swap').checked=!want;toast('Не удалось изменить: '+e.message)}
+    return;
+  }
   store.set('swap',$('swap').checked);
   if(!ch)return;
   const i=cards.findIndex(c=>c.classList.contains('on'));
@@ -441,6 +495,7 @@ $('rst').onclick=()=>job(async()=>{await writeTable([]);state.items=[];save();pa
 $('wipe').onclick=()=>job(async()=>{
   store.set('kitjob',null);
   if(!confirm('Стереть все загруженные картинки и звуки?'))return;
+  keepSwap();
   await send([0x57,0,0,0,0,0,0,0],100);
   state={...empty(),cleaning:true};save();paint();
   $('um').textContent='выключите и снова включите игрушку (очистка займёт несколько секунд), потом подключитесь заново';
@@ -555,6 +610,7 @@ const uploadKit=id=>job(async()=>{
   let full=false;for(let f=0;f<397;f++)if((state.ver[f]||0)>=VERS)full=true;
   if(full||(!j&&state.used+size+12000>CAP)){
     if(!confirm('Для комплекта нужно очистить память игрушки. Свои картинки и звуки, загруженные по Bluetooth, сотрутся. Очистить?')){out.textContent='загрузка отменена';return}
+    keepSwap();
     await send([0x57,0,0,0,0,0,0,0],100);
     store.set('kitjob',null);state={...empty(),cleaning:true};save();paint();
     out.textContent='выключите и снова включите игрушку, подключитесь и нажмите кнопку комплекта ещё раз';return;
@@ -913,6 +969,7 @@ async function sync(){
   }catch(e){if(my===link)info('не удалось прочитать память игрушки: '+e.message+'. Подключитесь заново')}
   if(my!==link)return;
   uploading=false;lock(false);paint();renderCustom();renderSounds();
+  restoreSwap();
   if(mode==='device'&&synced&&!state.cleaning){
     /* в игрушке ещё нет настроек, а записи есть (например, после pictures.py или прошивки v8) */
     if(JSON.stringify(configData())!==savedSig)await job(async()=>{},'sm');
