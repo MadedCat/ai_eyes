@@ -34,11 +34,12 @@ small{color:#999}
 <div class="row" id="ksw"><button data-kit="">Заводские</button><button data-kit="red">Красные аниме</button><button data-kit="blue">Синие</button></div>
 <div id="kdiff" class="warn" hidden><div id="kdt"></div><div class="row"><button class="pri" id="kload"></button></div></div>
 <small id="kok"></small>
-<div class="row sect"><h2>Статичные</h2><button class="pri" id="auto">Автосмена</button><small>повторяются, пока не выберете другое</small></div>
+<div class="row sect"><h2>Статичные</h2><button class="pri" id="auto">Автосмена</button></div>
+<div class="row"><label><input type="checkbox" id="swap"> поменять глаза местами</label> <small>если левый и правый перепутаны</small></div>
+<small>повторяются, пока не выберете другое</small>
 <div class="grid" id="grid"></div>
 <h2>Переходы <small>проигрываются один раз</small></h2>
 <div class="grid" id="grid2"></div>
-<div class="row"><label><input type="checkbox" id="swap"> поменять глаза местами</label> <small>если левый и правый перепутаны</small></div>
 </section>
 
 <section id="t-own" hidden>
@@ -113,7 +114,7 @@ async function connect(all){
     /* игрушка называется «AI TOY» (или «AI TOY_BLE») */
     const what=all===true?{acceptAllDevices:true}:{filters:[{namePrefix:'AI TOY'},{namePrefix:'AI_TOY'}]};
     dev=await navigator.bluetooth.requestDevice({...what,optionalServices:[0xc000]});
-    dev.addEventListener('gattserverdisconnected',()=>{ch=null;note=null;synced=false;link++;uploading=false;stop();say('связь потеряна');kitNote()});
+    dev.addEventListener('gattserverdisconnected',()=>{ch=null;note=null;lastR=null;synced=false;link++;uploading=false;stop();say('связь потеряна');kitNote()});
     say('подключаюсь…');
     const srv=await dev.gatt.connect();
     const service=await srv.getPrimaryService(0xc000);
@@ -127,8 +128,10 @@ async function connect(all){
     else say('не удалось: '+e.message);
   }
 }
+let lastR=null; /* последняя команда показа кадров; null — идёт автосмена или неизвестно */
 function tx(bytes){
   if(!ch){say('сначала подключитесь');return Promise.resolve()}
+  if(bytes[0]===0x52)lastR=bytes;else if(bytes[0]===0x41)lastR=null;
   busy=busy.then(()=>gatt(()=>ch.writeValueWithoutResponse(new Uint8Array(bytes)))).catch(e=>say('ошибка отправки: '+e.message));
   return busy;
 }
@@ -138,7 +141,7 @@ function packet(left,right){
   const w=v=>[v&255,v>>8];
   return [0x52,...w(a[0]+1),...w(a[1]-a[0]+1),...w(b[0]+1),...w(b[1]-b[0]+1)];
 }
-const swapped=(a,b)=>$('swap').checked?[a,b]:[b,a];
+const swapped=(a,b)=>[b,a];
 const still=i=>ANIM[i].to===undefined;
 const eyes=i=>swapped(ANIM[i].a,ANIM[i].b);
 let intro=null;
@@ -151,8 +154,8 @@ function playAnim(i){
   const joined=shift>=0&&next.a[0]<=an.a[1]+1&&next.b[0]-an.b[0]===shift;
   tx(packet(...(joined?swapped([an.a[0],next.a[1]],[an.b[0],next.b[1]]):eyes(i))));
   /* иначе переключаем чуть раньше конца, чтобы переход не начался заново. Команду готовим сразу: каталог могут переключить */
-  const after=packet(...eyes(an.to)),at=shown;
-  intro=setTimeout(()=>{if(shown===at)mark(an.to);tx(after)},(joined?shift+3:an.a[1]-an.a[0]-.5)*60);
+  const after=eyes(an.to),at=shown;
+  intro=setTimeout(()=>{if(shown===at)mark(an.to);tx(packet(...after))},(joined?shift+3:an.a[1]-an.a[0]-.5)*60);
 }
 
 /* карточки */
@@ -180,7 +183,14 @@ function current(){
   });
 }
 $('swap').checked=store.get('swap',false);
-$('swap').onchange=()=>{store.set('swap',$('swap').checked);sides.forEach((s,i)=>setPick(i,$(s.sel).value))};
+$('swap').onchange=()=>{
+  store.set('swap',$('swap').checked);
+  if(!ch)return;
+  const i=cards.findIndex(c=>c.classList.contains('on'));
+  if(i>=0){stop();mark(i);playAnim(i)}
+  else if(lastR)tx([0x52,...lastR.slice(5),...lastR.slice(1,5)]);
+  else toast('На автосмену перестановка не действует: выберите картинку');
+};
 $('send').onclick=()=>{stop();mark(-1);tx(packet(...current()))};
 
 /* цепочка */
